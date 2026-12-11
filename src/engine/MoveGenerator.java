@@ -6,7 +6,7 @@ package engine;
  */
 public class MoveGenerator {
 
-    private static final int MAX_MOVES = 256;
+    private static final int MAX_MOVES = 512;
 
     /**
      * Generate all legal moves for the current side to move.
@@ -32,6 +32,18 @@ public class MoveGenerator {
             count = generateKingMoves(board, moves, count, false);
         }
 
+        boolean white=board.whiteToMove;
+        count=addCastles(board,moves,count,white);
+        int legal=0;
+        for(int i=0;i<count;i++) {
+            int m=moves[i];
+            if(Move.getCaptured(m)==Bitboard.WHITE_KING || Move.getCaptured(m)==Bitboard.BLACK_KING) continue;
+            board.makeMove(m);
+            boolean ok=!inCheck(board,white);
+            board.unmakeMove(m);
+            if(ok) moves[legal++]=m;
+        }
+        count=legal;
         // Trim to exact size
         int[] result = new int[count];
         System.arraycopy(moves, 0, result, 0, count);
@@ -89,6 +101,10 @@ public class MoveGenerator {
                 attacks &= attacks - 1;
             }
 
+            if(board.enPassant>=0 && (AttackTables.pawnAttacks(from,isWhite)&(1L<<board.enPassant))!=0
+                && (board.emptySquares&(1L<<board.enPassant))!=0
+                && (board.pieces(isWhite?Bitboard.BLACK_PAWN:Bitboard.WHITE_PAWN)&(1L<<(board.enPassant-forward)))!=0)
+                moves[count++]=Move.create(from,board.enPassant,pieceType,isWhite?Bitboard.BLACK_PAWN:Bitboard.WHITE_PAWN,0,Move.EN_PASSANT);
             pawns &= pawns - 1;
         }
         return count;
@@ -223,6 +239,35 @@ public class MoveGenerator {
             int captured = ((enemyPieces & (1L << to)) != 0) ? getPieceAt(board, to) : Bitboard.EMPTY;
             moves[count++] = Move.create(from, to, pieceType, captured);
             attacks &= attacks - 1;
+        }
+        return count;
+    }
+
+    public static boolean attacked(Bitboard b,int sq,boolean byWhite) {
+        int offset=byWhite?0:6;
+        return (AttackTables.pawnAttacks(sq,!byWhite)&b.pieces(offset+1))!=0
+            || (AttackTables.knightAttacks(sq)&b.pieces(offset+2))!=0
+            || (AttackTables.bishopAttacks(sq,b.allPieces)&(b.pieces(offset+3)|b.pieces(offset+5)))!=0
+            || (AttackTables.rookAttacks(sq,b.allPieces)&(b.pieces(offset+4)|b.pieces(offset+5)))!=0
+            || (AttackTables.kingAttacks(sq)&b.pieces(offset+6))!=0;
+    }
+
+    public static boolean inCheck(Bitboard b,boolean white) {
+        long king=b.pieces(white?6:12);
+        return king==0 || attacked(b,Long.numberOfTrailingZeros(king),!white);
+    }
+
+    private static int addCastles(Bitboard b,int[] moves,int count,boolean white) {
+        int from=white?4:60, p=white?6:12;
+        if((b.pieces(p)&(1L<<from))==0 || inCheck(b,white)) return count;
+        for(int dir:new int[]{1,-1}) {
+            int right=(dir==1?1:2)<<(white?0:2);
+            int rook=from+(dir==1?3:-4);
+            long emptyMask=(1L<<(from+dir))|(1L<<(from+2*dir));
+            if(dir==-1) emptyMask|=1L<<(from-3);
+            if((b.castlingRights&right)!=0 && (b.pieces(white?4:10)&(1L<<rook))!=0
+                && (b.allPieces&emptyMask)==0 && !attacked(b,from+dir,!white) && !attacked(b,from+2*dir,!white))
+                moves[count++]=Move.create(from,from+2*dir,p,0,0,Move.CASTLE);
         }
         return count;
     }

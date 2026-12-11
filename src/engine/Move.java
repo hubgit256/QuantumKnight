@@ -35,6 +35,6 @@ public class Move {
     
     // Convert move to readable string
     public static String toString(int move) {
-        return squareToString(getFrom(move)) + squareToString(getTo(move));
+        return squareToString(getFrom(move)) + squareToString(getTo(move)) + (getType(move)==PROMOTION ? String.valueOf(" pnbrqk".charAt((getPromotion(move)-1)%6+1)) : "");
     }
 }

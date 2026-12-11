@@ -8,6 +8,10 @@ public class Bitboard {
     
     // ===== GAME STATE =====
     boolean whiteToMove = true;
+    int castlingRights = 15, enPassant = -1, halfmove = 0, fullmove = 1;
+    private final int[] state = new int[2048];
+    private int ply;
+    public static final String START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     
     // ===== CONSTANTS =====
     public static final int EMPTY = 0;
@@ -45,6 +49,7 @@ public class Bitboard {
         blackQueens  = (1L << 59);
         blackKing    = (1L << 60);
         
+        whiteToMove = true; castlingRights = 15; enPassant = -1; halfmove = 0; fullmove = 1; ply = 0;
         updateAll();
     }
     
@@ -56,54 +61,108 @@ public class Bitboard {
         emptySquares = ~allPieces;
     }
     
-    // ===== MAKE MOVE =====
-    public void makeMove(int move) {
-        int fromSquare = Move.getFrom(move);
-        int toSquare = Move.getTo(move);
-        int pieceType = Move.getPiece(move);
-        int capturedPiece = Move.getCaptured(move);
-        
-        long fromMask = 1L << fromSquare;
-        long toMask = 1L << toSquare;
-        long combinedMask = fromMask | toMask;
-        
-        switch (pieceType) {
-            case WHITE_PAWN:   whitePawns   ^= combinedMask; break;
-            case WHITE_KNIGHT: whiteKnights ^= combinedMask; break;
-            case WHITE_BISHOP: whiteBishops ^= combinedMask; break;
-            case WHITE_ROOK:   whiteRooks   ^= combinedMask; break;
-            case WHITE_QUEEN:  whiteQueens  ^= combinedMask; break;
-            case WHITE_KING:   whiteKing    ^= combinedMask; break;
-            case BLACK_PAWN:   blackPawns   ^= combinedMask; break;
-            case BLACK_KNIGHT: blackKnights ^= combinedMask; break;
-            case BLACK_BISHOP: blackBishops ^= combinedMask; break;
-            case BLACK_ROOK:   blackRooks   ^= combinedMask; break;
-            case BLACK_QUEEN:  blackQueens  ^= combinedMask; break;
-            case BLACK_KING:   blackKing    ^= combinedMask; break;
+    public long pieces(int piece) {
+        return switch(piece) {
+            case 1 -> whitePawns;
+            case 2 -> whiteKnights;
+            case 3 -> whiteBishops;
+            case 4 -> whiteRooks;
+            case 5 -> whiteQueens;
+            case 6 -> whiteKing;
+            case 7 -> blackPawns;
+            case 8 -> blackKnights;
+            case 9 -> blackBishops;
+            case 10 -> blackRooks;
+            case 11 -> blackQueens;
+            case 12 -> blackKing;
+            default -> 0;
+        };
+    }
+
+    private void xor(int piece, long mask) {
+        switch(piece) {
+            case 1: whitePawns ^= mask; break;
+            case 2: whiteKnights ^= mask; break;
+            case 3: whiteBishops ^= mask; break;
+            case 4: whiteRooks ^= mask; break;
+            case 5: whiteQueens ^= mask; break;
+            case 6: whiteKing ^= mask; break;
+            case 7: blackPawns ^= mask; break;
+            case 8: blackKnights ^= mask; break;
+            case 9: blackBishops ^= mask; break;
+            case 10: blackRooks ^= mask; break;
+            case 11: blackQueens ^= mask; break;
+            case 12: blackKing ^= mask; break;
         }
-        
-        if (capturedPiece != EMPTY) {
-            long captureMask = 1L << toSquare;
-            switch (capturedPiece) {
-                case WHITE_PAWN:   whitePawns   ^= captureMask; break;
-                case WHITE_KNIGHT: whiteKnights ^= captureMask; break;
-                case WHITE_BISHOP: whiteBishops ^= captureMask; break;
-                case WHITE_ROOK:   whiteRooks   ^= captureMask; break;
-                case WHITE_QUEEN:  whiteQueens  ^= captureMask; break;
-                case WHITE_KING:   whiteKing    ^= captureMask; break;
-                case BLACK_PAWN:   blackPawns   ^= captureMask; break;
-                case BLACK_KNIGHT: blackKnights ^= captureMask; break;
-                case BLACK_BISHOP: blackBishops ^= captureMask; break;
-                case BLACK_ROOK:   blackRooks   ^= captureMask; break;
-                case BLACK_QUEEN:  blackQueens  ^= captureMask; break;
-                case BLACK_KING:   blackKing    ^= captureMask; break;
+    }
+
+    public void loadFEN(String fen) {
+        String[] fields = fen.trim().split("\\s+");
+        for (int p = 1; p <= 12; p++) xor(p, pieces(p));
+        int sq = 56;
+        for (char c : fields[0].toCharArray()) {
+            if (c == '/') sq -= 16;
+            else if (Character.isDigit(c)) sq += c - '0';
+            else {
+                int p = " PNBRQKpnbrqk".indexOf(c);
+                if (p < 1 || sq < 0 || sq >= 64) throw new IllegalArgumentException("Invalid FEN");
+                xor(p, 1L << sq++);
             }
         }
-        
-        whiteToMove = !whiteToMove;
+        whiteToMove = fields[1].equals("w");
+        castlingRights = 0;
+        for (int i=0;i<4;i++) if(fields[2].indexOf("KQkq".charAt(i))>=0) castlingRights |= 1<<i;
+        enPassant = fields[3].equals("-") ? -1 : (fields[3].charAt(0)-'a') + 8*(fields[3].charAt(1)-'1');
+        halfmove = fields.length>4 ? Integer.parseInt(fields[4]) : 0;
+        fullmove = fields.length>5 ? Integer.parseInt(fields[5]) : 1;
+        ply = 0;
         updateAll();
     }
-    
+
+    private static int rookRight(int sq) {
+        return switch(sq) { case 0 -> 2; case 7 -> 1; case 56 -> 8; case 63 -> 4; default -> 0; };
+    }
+
+    // Reversible XOR updates; the state stack stores non-piece information.
+    public void makeMove(int move) {
+        int from=Move.getFrom(move), to=Move.getTo(move), p=Move.getPiece(move), c=Move.getCaptured(move);
+        int type=Move.getType(move);
+        state[ply++]=castlingRights | ((enPassant+1)<<4) | (halfmove<<11);
+        togglePieces(move);
+        if(p==WHITE_KING) castlingRights &= ~3;
+        if(p==BLACK_KING) castlingRights &= ~12;
+        if(p==WHITE_ROOK || p==BLACK_ROOK) castlingRights &= ~rookRight(from);
+        if(c==WHITE_ROOK || c==BLACK_ROOK) castlingRights &= ~rookRight(to);
+        boolean pawn=p==WHITE_PAWN || p==BLACK_PAWN;
+        enPassant=pawn && Math.abs(to-from)==16 ? (from+to)/2 : -1;
+        halfmove=pawn || c!=0 ? 0 : halfmove+1;
+        if(!whiteToMove) fullmove++;
+        whiteToMove=!whiteToMove;
+        updateAll();
+    }
+
+    private void togglePieces(int move) {
+        int from=Move.getFrom(move), to=Move.getTo(move), p=Move.getPiece(move), c=Move.getCaptured(move);
+        int type=Move.getType(move);
+        if(type==Move.PROMOTION) {
+            xor(p,1L<<from); xor(Move.getPromotion(move),1L<<to);
+        } else xor(p,(1L<<from)|(1L<<to));
+        if(c!=0) xor(c,1L<<(type==Move.EN_PASSANT ? to+(p==WHITE_PAWN?-8:8) : to));
+        if(type==Move.CASTLE) {
+            int rf=to>from ? from+3 : from-4, rt=to>from ? from+1 : from-1;
+            xor(p==WHITE_KING?WHITE_ROOK:BLACK_ROOK,(1L<<rf)|(1L<<rt));
+        }
+    }
+
+    public void unmakeMove(int move) {
+        togglePieces(move);
+        whiteToMove=!whiteToMove;
+        if(!whiteToMove) fullmove--;
+        int old=state[--ply];
+        castlingRights=old&15; enPassant=((old>>>4)&127)-1; halfmove=old>>>11;
+        updateAll();
+    }
+
     // ===== DISPLAY =====
     public char getPiece(int square) {
         long mask = 1L << square;
